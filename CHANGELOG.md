@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-28
+
 ### Fixed
 
 - Build release packages without downloading the GPLv3 license text.
