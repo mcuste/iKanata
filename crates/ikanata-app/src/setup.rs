@@ -5,7 +5,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::Context;
+use anyhow::{Result, bail, ensure};
 use ikanata_core::succeeded;
 use ikanata_native::Operation;
 
@@ -44,7 +45,6 @@ enum DriverRequest {
 pub(super) struct Onboarding {
     options: OnboardingOptions,
     start_pending: bool,
-    prepared: bool,
     registration_requested: bool,
     driver_request: DriverRequest,
     permission_requested: bool,
@@ -59,7 +59,6 @@ impl Onboarding {
                 enable_startup,
             },
             start_pending: true,
-            prepared: false,
             registration_requested: false,
             driver_request: DriverRequest::NotRequested,
             permission_requested: false,
@@ -68,9 +67,6 @@ impl Onboarding {
     }
 
     pub(super) fn poll(&mut self) -> Result<bool> {
-        if !self.prepared {
-            self.prepare_configuration()?;
-        }
         let mut registration = ikanata_native::service_status()
             .context("Cannot inspect privileged service registration")?;
         if registration != "requires-approval" && !self.registration_requested {
@@ -138,7 +134,7 @@ impl Onboarding {
         }
     }
 
-    fn prepare_configuration(&mut self) -> Result<()> {
+    fn prepare_configuration() -> Result<()> {
         let uid = ikanata_native::effective_uid();
         ensure!(uid != 0, "Run iKanata as your normal login user");
         let engine = ikanata_native::bundle_resource("kanata")?;
@@ -151,7 +147,6 @@ impl Onboarding {
             created,
             "configuration selected without replacing an existing file"
         );
-        self.prepared = true;
         Ok(())
     }
 
@@ -278,6 +273,10 @@ fn runtime_status_error(error: io::Error) -> anyhow::Error {
 
 pub(super) fn run(install_driver: bool, enable_startup: bool) -> Result<()> {
     let mut onboarding = Onboarding::new(install_driver, enable_startup);
+    ikanata_diagnostics::with_spinner(
+        "Preparing iKanata configuration",
+        Onboarding::prepare_configuration,
+    )?;
     while !ikanata_diagnostics::with_spinner("Checking iKanata setup", || onboarding.poll())? {
         ikanata_diagnostics::with_spinner("Waiting for setup to continue", || {
             std::thread::sleep(Duration::from_secs(2));

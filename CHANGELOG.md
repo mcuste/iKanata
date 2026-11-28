@@ -13,6 +13,13 @@
   service does not respond after installation, including when to restart macOS.
 - Show progress and errors in the CLI. Reserve desktop notifications for
   installation and background issues, with commands for diagnosis.
+- Finish direct and Homebrew uninstall when macOS schedules VirtualHID
+  deactivation. Show progress while waiting for approval and ask for a restart
+  only if macOS still needs to unload the extension.
+- Request macOS administrator approval to finish removing the app and its
+  installer receipt. Allow retries after runtime cleanup.
+- Show uninstall progress while stopping the background app and updating
+  service registration. Limit background status requests to five seconds.
 
 ## [0.1.2] - 2026-11-17
 

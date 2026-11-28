@@ -22,8 +22,15 @@ Mac, including after a reboot. You do not need to open iKanata. `ikanata stop`
 keeps remapping off until you run `ikanata start`.
 To receive background alerts after login, run `ikanata setup --enable-startup`.
 
-Uninstall: `ikanata uninstall --remove-driver --remove-config`.
-Local upgrade/uninstall verification currently fails.
+Uninstall a package install with `ikanata uninstall`. Approve app removal in the
+macOS administrator prompt. Uninstall finishes even if macOS needs a restart to
+unload VirtualHID. If prompted, restart macOS without running uninstall again.
+Keymaps stay unless you pass `--remove-config`.
+
+For a Homebrew install, use `brew uninstall --cask ikanata` so Homebrew also
+removes its cask record.
+
+Local upgrade verification currently fails.
 
 [Release instructions](release/RELEASING.md).
 

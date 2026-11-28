@@ -145,37 +145,6 @@ pub(super) fn clear_driver_records() -> io::Result<()> {
     fs::File::open(DIRECTORY)?.sync_all()
 }
 
-pub(super) fn remove_app_receipt() -> io::Result<()> {
-    const RECEIPT: &str = "io.github.mcuste.ikanata.installer";
-    let receipts = std::process::Command::new("/usr/sbin/pkgutil")
-        .arg("--pkgs")
-        .env_clear()
-        .stdin(std::process::Stdio::null())
-        .output()?;
-    if !receipts.status.success() {
-        return Err(io::Error::other(
-            "could not inspect the app installer receipt",
-        ));
-    }
-    if !String::from_utf8_lossy(&receipts.stdout)
-        .lines()
-        .any(|line| line == RECEIPT)
-    {
-        return Ok(());
-    }
-    let removed = std::process::Command::new("/usr/sbin/pkgutil")
-        .args(["--forget", RECEIPT])
-        .env_clear()
-        .stdin(std::process::Stdio::null())
-        .output()?;
-    if !removed.status.success() {
-        return Err(io::Error::other(
-            "could not remove the app installer receipt",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn remove_owned_resources() -> io::Result<()> {
     check_directory()?;
     match fs::symlink_metadata(EXECUTABLE_DIRECTORY) {

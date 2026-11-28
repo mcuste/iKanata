@@ -221,10 +221,10 @@ static OSStatus authenticate_message(xpc_object_t message, id requirement) {
     return status;
 }
 
-int ikanata_request(uint32_t operation, uint8_t *output, size_t capacity, size_t *written,
-                    uint8_t *error, size_t error_capacity) {
+int ikanata_request(uint32_t operation, uint32_t timeout_seconds, uint8_t *output,
+                    size_t capacity, size_t *written, uint8_t *error, size_t error_capacity) {
     @autoreleasepool {
-        if (operation > 12) {
+        if (operation > 11) {
             return fail(error, error_capacity, EINVAL, @"unknown service operation");
         }
         if (geteuid() == 0 || getuid() == 0) {
@@ -265,9 +265,8 @@ int ikanata_request(uint32_t operation, uint8_t *output, size_t capacity, size_t
                 response = reply;
                 dispatch_semaphore_signal(completed);
             });
-        int64_t timeout = (operation == 8 || operation == 9) ? 600 : 60;
         long wait_result = dispatch_semaphore_wait(
-            completed, dispatch_time(DISPATCH_TIME_NOW, timeout * NSEC_PER_SEC));
+            completed, dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout_seconds * NSEC_PER_SEC));
         uid_t server_uid = xpc_connection_get_euid(connection);
         xpc_connection_cancel(connection);
         if (wait_result != 0) {
@@ -401,7 +400,7 @@ int ikanata_serve(RequestHandler handler, AuthenticationLog authentication_log,
                         }
                         xpc_object_t operation = xpc_dictionary_get_value(message, "operation");
                         if (operation == NULL || xpc_get_type(operation) != XPC_TYPE_UINT64 ||
-                            xpc_uint64_get_value(operation) > 12) {
+                            xpc_uint64_get_value(operation) > 11) {
                             send_failure(message, "unknown service operation");
                             return;
                         }
@@ -487,72 +486,63 @@ int ikanata_request_input_permissions(uint8_t *error, size_t error_capacity) {
 
 int ikanata_service_action(uint32_t action, uint8_t *error, size_t error_capacity) {
     @autoreleasepool {
-        if (action > 5) {
+        if (action > 4) {
             return fail(error, error_capacity, EINVAL, @"unknown native app operation");
         }
-        NSBundle *bundle = installed_app_context(error, error_capacity);
-        if (bundle == nil) {
+        if (installed_app_context(error, error_capacity) == nil) {
             return EACCES;
         }
         NSError *failure = nil;
         BOOL success = NO;
-        if (action == 4) {
-            if (geteuid() == 0) {
-                return fail(error, error_capacity, EACCES, @"only the user's app can move itself to Trash");
-            }
-            success = [NSFileManager.defaultManager trashItemAtURL:bundle.bundleURL
-                                                  resultingItemURL:NULL error:&failure];
+        SMAppService *service = action < 2 || action == 4
+            ? [SMAppService daemonServiceWithPlistName:@"io.github.mcuste.ikanata.service.plist"]
+            : SMAppService.mainAppService;
+        BOOL registered = service.status != SMAppServiceStatusNotRegistered &&
+                          service.status != SMAppServiceStatusNotFound;
+        if ((action == 1 || action == 3) && !registered) {
+            return 0;
+        }
+        if (action == 0 || action == 2) {
+            success = [service registerAndReturnError:&failure];
         } else {
-            SMAppService *service = action < 2 || action == 5
-                ? [SMAppService daemonServiceWithPlistName:@"io.github.mcuste.ikanata.service.plist"]
-                : SMAppService.mainAppService;
-            BOOL registered = service.status != SMAppServiceStatusNotRegistered &&
-                              service.status != SMAppServiceStatusNotFound;
-            if ((action == 1 || action == 3) && !registered) {
-                return 0;
-            }
-            if (action == 0 || action == 2) {
-                success = [service registerAndReturnError:&failure];
+            dispatch_semaphore_t completion = dispatch_semaphore_create(0);
+            __block NSError *completionError = nil;
+            __block BOOL completionSuccess = NO;
+            dispatch_block_t registerUpdated = ^{
+                NSError *registrationError = nil;
+                completionSuccess = [service registerAndReturnError:&registrationError];
+                completionError = registrationError;
+                dispatch_semaphore_signal(completion);
+            };
+            if (action == 4 && !registered) {
+                dispatch_async(dispatch_get_main_queue(), registerUpdated);
             } else {
-                dispatch_semaphore_t completion = dispatch_semaphore_create(0);
-                __block NSError *completionError = nil;
-                __block BOOL completionSuccess = NO;
-                dispatch_block_t registerUpdated = ^{
-                    NSError *registrationError = nil;
-                    completionSuccess = [service registerAndReturnError:&registrationError];
-                    completionError = registrationError;
-                    dispatch_semaphore_signal(completion);
-                };
-                if (action == 5 && !registered) {
-                    dispatch_async(dispatch_get_main_queue(), registerUpdated);
-                } else {
-                    [service unregisterWithCompletionHandler:^(NSError *unregisterError) {
-                        if (unregisterError == nil && action == 5) {
-                            dispatch_async(dispatch_get_main_queue(), registerUpdated);
-                        } else {
-                            completionError = unregisterError;
-                            completionSuccess = unregisterError == nil;
-                            dispatch_semaphore_signal(completion);
-                        }
-                    }];
-                }
-                NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 30.0;
-                while (dispatch_semaphore_wait(completion,
-                       dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC)) != 0) {
-                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true);
-                    if (NSProcessInfo.processInfo.systemUptime >= deadline) {
-                        return fail(error, error_capacity, ETIMEDOUT,
-                                    @"macOS did not finish changing the service registration");
+                [service unregisterWithCompletionHandler:^(NSError *unregisterError) {
+                    if (unregisterError == nil && action == 4) {
+                        dispatch_async(dispatch_get_main_queue(), registerUpdated);
+                    } else {
+                        completionError = unregisterError;
+                        completionSuccess = unregisterError == nil;
+                        dispatch_semaphore_signal(completion);
                     }
+                }];
+            }
+            NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 30.0;
+            while (dispatch_semaphore_wait(completion,
+                   dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC)) != 0) {
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true);
+                if (NSProcessInfo.processInfo.systemUptime >= deadline) {
+                    return fail(error, error_capacity, ETIMEDOUT,
+                                @"macOS did not finish changing the service registration");
                 }
-                success = completionSuccess;
-                failure = completionError;
             }
-            if ((action == 0 || action == 5) && service.status == SMAppServiceStatusRequiresApproval) {
-                [SMAppService openSystemSettingsLoginItems];
-                return fail(error, error_capacity, EACCES,
-                            @"enable iKanata in Login Items & Extensions, then run setup again");
-            }
+            success = completionSuccess;
+            failure = completionError;
+        }
+        if ((action == 0 || action == 4) && service.status == SMAppServiceStatusRequiresApproval) {
+            [SMAppService openSystemSettingsLoginItems];
+            return fail(error, error_capacity, EACCES,
+                        @"enable iKanata in Login Items & Extensions, then run setup again");
         }
         if (!success) {
             return fail(error, error_capacity, EACCES,

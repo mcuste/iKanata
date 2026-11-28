@@ -136,7 +136,7 @@ fn observe(config: &Path, engine: &Path, directory: &Path, requests: &Receiver<(
         }
         let show = requests.try_recv().is_ok();
         if show || next_check <= Instant::now() {
-            let reply = ikanata_native::request(Operation::Status);
+            let reply = ikanata_native::observe_status();
             if let Ok(reply) = &reply {
                 if ikanata_core::succeeded(reply) {
                     let exited = reply.lines().any(|line| line == "engine_exited=true");

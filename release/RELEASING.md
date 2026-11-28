@@ -124,9 +124,12 @@ They preserve user configuration, driver installation, and startup intent.
 Uninstall removes the whole owned public directory. A failed upgrade may leave
 the service stopped; no custom rollback exists.
 Path checks accept absent ACLs but reject ACL write grants.
-Homebrew runs `ikanata uninstall --keep-app` before deleting the protected app.
-The CLI removes owned services; Homebrew removes the bundle. Keep the service
-available until the CLI cleanup completes.
+Direct uninstall requests macOS administrator approval to remove the protected
+bundle and its installer receipt. Homebrew runs `ikanata uninstall --keep-app`
+for service cleanup, then removes the bundle and receipts itself.
+After macOS confirms or schedules VirtualHID deactivation, uninstall removes
+the verified driver package. Only macOS can finish unloading a scheduled
+extension, so the Homebrew uninstall hook does not wait for a restart.
 The nonroot iKanata app requests Accessibility and Input Monitoring approval
 through public macOS APIs. Approve iKanata in System Settings, not a hidden
 executable or a separate engine app. The root service checks the exact installed
@@ -187,11 +190,11 @@ the keymap must then stay inactive after login.
 For keyboard capture errors, inspect
 `/Library/Application Support/iKanata/service.log` inside the VM.
 
-Type `DELETE` to test removal. The CLI removes services; the script removes the
-protected package bundle. The test removes the driver but preserves the keymap.
-Repeat the typing check: Caps Lock must toggle capitalization again.
-If macOS requires a restart to unload the extension, finish it and rerun cleanup
-before marking the removal test as passed.
+Type `DELETE` to test removal. In the VM terminal, follow the prompt to run
+`ikanata uninstall --remove-driver`. Approve driver deactivation and app removal
+when macOS prompts you. The test verifies package removal before any restart.
+If macOS schedules unloading VirtualHID, restart the VM without running
+uninstall again. Then check Caps Lock toggles capitalization again.
 
 Normal uninstall removes an unchanged driver that iKanata installed. It preserves
 pre-existing drivers unless you pass `--remove-driver`. Add `--remove-config` to

@@ -92,14 +92,12 @@ pub enum Operation {
     Resume = 7,
     /// Install only the bundled, pinned `VirtualHID` package.
     InstallDriver = 8,
-    /// Remove the verified shared driver after user-session deactivation.
+    /// Clean up the verified driver package after macOS confirms or schedules deactivation.
     RemoveDriver = 9,
     /// Report whether this app installed the current shared driver.
     DriverOwnership = 10,
     /// Stop driver consumers before user-session deactivation.
     PrepareDriverRemoval = 11,
-    /// Forget only this app's package receipt during full removal.
-    RemoveAppReceipt = 12,
 }
 
 impl Operation {
@@ -117,7 +115,6 @@ impl Operation {
             Self::RemoveDriver => 9,
             Self::DriverOwnership => 10,
             Self::PrepareDriverRemoval => 11,
-            Self::RemoveAppReceipt => 12,
         }
     }
 
@@ -135,7 +132,6 @@ impl Operation {
             9 => Some(Self::RemoveDriver),
             10 => Some(Self::DriverOwnership),
             11 => Some(Self::PrepareDriverRemoval),
-            12 => Some(Self::RemoveAppReceipt),
             _ => None,
         }
     }
@@ -158,7 +154,16 @@ pub struct Caller {
 /// The service accepts only the exact signed CLI and app builds copied into its
 /// root-protected `Runtime/Clients` directory. Root clients cannot connect.
 pub fn request(op: Operation) -> io::Result<String> {
-    ffi::request(op.code())
+    let timeout_seconds = match op {
+        Operation::InstallDriver | Operation::RemoveDriver => 600,
+        _ => 60,
+    };
+    ffi::request(op.code(), timeout_seconds)
+}
+
+/// Check status without holding the background observer open during service failure.
+pub fn observe_status() -> io::Result<String> {
+    ffi::request(Operation::Status.code(), 5)
 }
 
 /// Serve authenticated operations serially on a native dispatch queue.
@@ -191,7 +196,7 @@ pub fn unregister_service() -> io::Result<()> {
 
 /// Replace the stopped daemon's registration after updating its app bundle.
 pub fn refresh_service_registration() -> io::Result<()> {
-    ffi::service_action(5)
+    ffi::service_action(4)
 }
 
 /// Enable or disable the installed background app's main login item.
@@ -262,14 +267,6 @@ pub fn verify_driver_manager() -> io::Result<()> {
     ffi::verify_driver_manager()
 }
 
-/// Move this process's own installed app bundle to the current user's Trash.
-///
-/// Only the actual main app at `/Applications/iKanata.app` can call this. macOS
-/// permission failures propagate to the caller.
-pub fn trash_app() -> io::Result<()> {
-    ffi::service_action(4)
-}
-
 #[expect(
     unsafe_code,
     reason = "The audited native ABI is isolated to this module"
@@ -309,6 +306,7 @@ mod ffi {
     unsafe extern "C" {
         fn ikanata_request(
             op: u32,
+            timeout_seconds: u32,
             output: *mut u8,
             capacity: usize,
             written: *mut usize,
@@ -446,10 +444,10 @@ mod ffi {
         CString::new(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
 
-    pub(super) fn request(op: u32) -> io::Result<String> {
+    pub(super) fn request(op: u32, timeout_seconds: u32) -> io::Result<String> {
         text(output(MAX_REPLY, |out, cap, len, err, err_cap| {
             // SAFETY: All output pointers reference live, writable buffers of the stated sizes.
-            unsafe { ikanata_request(op, out, cap, len, err, err_cap) }
+            unsafe { ikanata_request(op, timeout_seconds, out, cap, len, err, err_cap) }
         })?)
     }
 
@@ -804,7 +802,6 @@ mod tests {
             Operation::RemoveDriver,
             Operation::DriverOwnership,
             Operation::PrepareDriverRemoval,
-            Operation::RemoveAppReceipt,
         ] {
             let error = request(operation)
                 .expect_err("unauthorized test binary must not control the driver");
@@ -818,11 +815,10 @@ mod tests {
             Operation::RemoveDriver,
             Operation::DriverOwnership,
             Operation::PrepareDriverRemoval,
-            Operation::RemoveAppReceipt,
         ] {
             assert_eq!(Operation::from_code(operation.code()), Some(operation));
         }
-        assert_eq!(Operation::from_code(13), None);
+        assert_eq!(Operation::from_code(12), None);
         assert_eq!(Operation::from_code(u32::MAX), None);
     }
 

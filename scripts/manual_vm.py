@@ -172,20 +172,29 @@ class Acceptance:
 
     def uninstall(self, digest):
         self.human("The next check deletes iKanata and the VirtualHID driver only inside " +
-                   self.name + ". Approve driver removal in macOS if requested. "
-                   "Your test config must remain.", "DELETE")
-        self.guest(CLI, "uninstall", "--keep-app", "--remove-driver")
-        self.guest("/usr/bin/sudo", "-n", "/bin/sh", "-ec",
+                   self.name + ". Your test config must remain.", "DELETE")
+        self.human(f"In the VM terminal, run {CLI} uninstall --remove-driver.\n"
+                   "Approve driver deactivation and app removal when macOS prompts you.\n"
+                   "Continue after uninstall reports success, before restarting the VM.", "CHECK")
+        self.shell('test ! -e /Applications/iKanata.app; '
                    'test ! -e "/Library/Application Support/iKanata"; '
                    'test ! -e /Library/PrivilegedHelperTools/iKanata; '
                    'if /bin/launchctl print system/io.github.mcuste.ikanata.service >/dev/null 2>&1; then exit 1; fi; '
-                   '/bin/rm -rf /Applications/iKanata.app; '
-                   '/usr/sbin/pkgutil --forget io.github.mcuste.ikanata.installer')
-        self.shell('test ! -e /Applications/iKanata.app; '
+                   'if /usr/sbin/pkgutil --pkg-info io.github.mcuste.ikanata.installer >/dev/null 2>&1; then exit 1; fi; '
                    'test ! -e "/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice"; '
                    'test ! -e /Applications/.Karabiner-VirtualHIDDevice-Manager.app; '
                    'if /usr/bin/pgrep -x kanata >/dev/null; then exit 1; fi; '
                    'if /usr/sbin/pkgutil --pkg-info org.pqrs.Karabiner-DriverKit-VirtualHIDDevice >/dev/null 2>&1; then exit 1; fi')
+        def virtual_hid_registered():
+            listing = self.guest("/usr/bin/systemextensionsctl", "list", capture=True).stdout
+            return any("org.pqrs.Karabiner-DriverKit-VirtualHIDDevice" in line.split()
+                       for line in listing.splitlines())
+
+        if virtual_hid_registered():
+            self.human("Restart the VM to finish unloading VirtualHID. Do not run uninstall again.",
+                       "CHECK")
+            if virtual_hid_registered():
+                raise ValueError("VirtualHID is still registered after restart")
         self.assert_config(digest)
         self.record("Uninstall removed app, service, runtime and driver; config preserved")
         self.keyboard("After uninstall", removed=True)

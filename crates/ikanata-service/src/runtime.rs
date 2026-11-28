@@ -141,24 +141,7 @@ impl Runtime {
                 }
                 self.daemon = None;
             }
-            Operation::RemoveDriver => {
-                self.authorize_driver_caller(caller)?;
-                if self.engine.is_some() || self.intent.enabled() {
-                    return Err(io::Error::other(
-                        "stop remapping before removing the shared VirtualHID driver",
-                    ));
-                }
-                driver::remove()?;
-                if let Some(child) = &mut self.daemon {
-                    process::stop(child)?;
-                }
-                self.daemon = None;
-                self.refresh_status()?;
-            }
-            Operation::RemoveAppReceipt => {
-                self.authorize_driver_caller(caller)?;
-                storage::remove_app_receipt()?;
-            }
+            Operation::RemoveDriver => return self.remove_driver(caller),
             Operation::Uninstall => {
                 if self.owner.is_none() {
                     self.enroll(caller.uid)?;
@@ -189,6 +172,27 @@ impl Runtime {
             detail.push_str("\nengine_exited=true");
         }
         Ok(detail)
+    }
+
+    fn remove_driver(&mut self, caller: Caller) -> io::Result<String> {
+        self.authorize_driver_caller(caller)?;
+        if self.engine.is_some() || self.intent.enabled() {
+            return Err(io::Error::other(
+                "stop remapping before removing the shared VirtualHID driver",
+            ));
+        }
+        let restart_required = driver::remove()?;
+        if let Some(child) = &mut self.daemon {
+            process::stop(child)?;
+        }
+        self.daemon = None;
+        self.state = State::Stopped;
+        Ok(if restart_required {
+            "driver_restart_required=true"
+        } else {
+            "driver_restart_required=false"
+        }
+        .to_owned())
     }
 
     fn install_driver(&mut self, caller: Caller) -> io::Result<()> {

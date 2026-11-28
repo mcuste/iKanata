@@ -37,6 +37,20 @@ fn output(program: &str, args: &[&str]) -> io::Result<std::process::Output> {
 }
 
 fn installation() -> Result<bool, State> {
+    let installed = package_installed()?;
+    if !installed {
+        let extensions = output("/usr/bin/systemextensionsctl", &["list"])
+            .map_err(|_| State::DriverIncompatible)?;
+        if !extensions.status.success()
+            || String::from_utf8_lossy(&extensions.stdout).contains(RECEIPT)
+        {
+            return Err(State::DriverIncompatible);
+        }
+    }
+    Ok(installed)
+}
+
+fn package_installed() -> Result<bool, State> {
     let receipts =
         output("/usr/sbin/pkgutil", &["--pkgs"]).map_err(|_| State::DriverIncompatible)?;
     if !receipts.status.success() {
@@ -79,13 +93,6 @@ fn installation() -> Result<bool, State> {
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(State::DriverIncompatible),
-        }
-        let extensions = output("/usr/bin/systemextensionsctl", &["list"])
-            .map_err(|_| State::DriverIncompatible)?;
-        if !extensions.status.success()
-            || String::from_utf8_lossy(&extensions.stdout).contains(RECEIPT)
-        {
-            return Err(State::DriverIncompatible);
         }
         return Ok(false);
     }
@@ -282,25 +289,66 @@ pub(super) fn owned() -> io::Result<bool> {
     Ok(receipt_identity()?.as_deref() == Some(marker.as_str()))
 }
 
-fn extension_absent() -> io::Result<()> {
-    let extensions = output("/usr/bin/systemextensionsctl", &["list"])?;
-    if !extensions.status.success() {
-        return Err(io::Error::other(
-            "could not inspect system extensions; no driver files were removed",
-        ));
-    }
-    if extensions_registered(&String::from_utf8_lossy(&extensions.stdout)) {
-        return Err(io::Error::other(
-            "VirtualHID is still registered; deactivate it as the console user, approve removal in macOS, and restart if requested before retrying",
-        ));
-    }
-    Ok(())
+/// The system extension state reported by macOS for `VirtualHID`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VirtualHidRemovalState {
+    /// macOS has no registered `VirtualHID` extension.
+    Absent,
+    /// macOS has scheduled removal. The extension can remain loaded until restart.
+    PendingRestart,
+    /// macOS has not confirmed deactivation.
+    Registered,
 }
 
-fn extensions_registered(contents: &str) -> bool {
-    contents
+/// Inspect the `VirtualHID` registration without changing it.
+pub fn virtual_hid_removal_state() -> io::Result<VirtualHidRemovalState> {
+    let extensions = output("/usr/bin/systemextensionsctl", &["list"])?;
+    if !extensions.status.success() {
+        return Err(io::Error::other("could not inspect system extensions"));
+    }
+    let listing = std::str::from_utf8(&extensions.stdout).map_err(io::Error::other)?;
+    parse_virtual_hid_removal_state(listing)
+}
+
+fn parse_virtual_hid_removal_state(listing: &str) -> io::Result<VirtualHidRemovalState> {
+    let mut state = VirtualHidRemovalState::Absent;
+    for line in listing
         .lines()
-        .any(|line| line.split_whitespace().any(|field| field == RECEIPT))
+        .filter(|line| line.split_whitespace().any(|field| field == RECEIPT))
+    {
+        let mut fields = line.split_whitespace().skip_while(|field| *field == "*");
+        if fields.next() != Some("G43BCU2T37") || fields.next() != Some(RECEIPT) {
+            return Err(io::Error::other(
+                "cannot verify the VirtualHID extension identity",
+            ));
+        }
+        let pending_restart = matches!(
+            line.trim_end().rsplit_once('['),
+            Some((
+                _,
+                "terminating for uninstall but still running]"
+                    | "terminated waiting to uninstall on reboot]"
+                    | "waiting for uninstall on reboot]"
+            ))
+        );
+        if !pending_restart {
+            state = VirtualHidRemovalState::Registered;
+        } else if state == VirtualHidRemovalState::Absent {
+            state = VirtualHidRemovalState::PendingRestart;
+        }
+    }
+    Ok(state)
+}
+
+fn require_deactivation() -> io::Result<bool> {
+    match virtual_hid_removal_state()? {
+        VirtualHidRemovalState::Absent => Ok(false),
+        // macOS removes its registered copy at restart.
+        VirtualHidRemovalState::PendingRestart => Ok(true),
+        VirtualHidRemovalState::Registered => Err(io::Error::other(
+            "macOS has not confirmed VirtualHID deactivation; finish approval before removing its files",
+        )),
+    }
 }
 
 fn exists(path: &Path) -> io::Result<bool> {
@@ -412,11 +460,12 @@ fn removal_preflight() -> io::Result<Option<String>> {
                     "driver files remain without the verified removal receipt",
                 ));
             }
-        } else if !matches!(installation(), Ok(false)) {
+        } else if !matches!(package_installed(), Ok(false)) {
             return Err(io::Error::other(
                 "the shared driver installation is incompatible or unverified",
             ));
         }
+        require_deactivation()?;
         verify_auxiliary_files()?;
         return Ok(None);
     }
@@ -480,14 +529,14 @@ fn remove_empty_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(super) fn remove() -> io::Result<()> {
+pub(super) fn remove() -> io::Result<bool> {
     let identity = removal_preflight()?;
-    extension_absent()?;
+    require_deactivation()?;
     ikanata_native::stop_standalone_driver_daemons()?;
     if let Some(identity) = &identity {
         storage::save_driver_removal(identity)?;
     }
-    extension_absent()?;
+    require_deactivation()?;
     for path in [MANAGER_APP, DIRECTORY] {
         if exists(Path::new(path))? {
             fs::remove_dir_all(path)?;
@@ -518,10 +567,10 @@ pub(super) fn remove() -> io::Result<()> {
             "the driver receipt remains; retry removal",
         ));
     }
-    extension_absent()?;
+    let restart_required = require_deactivation()?;
     storage::clear_driver_records()?;
     tracing::info!("verified shared driver files and receipt removed");
-    Ok(())
+    Ok(restart_required)
 }
 
 pub(super) fn conflicting_remapper() -> io::Result<bool> {
@@ -558,7 +607,8 @@ pub(super) fn ensure_daemon() -> io::Result<Option<Child>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MANAGER_REQUIREMENT, SIGNING_REQUIREMENT, extensions_registered, output, parse_receipt,
+        MANAGER_REQUIREMENT, SIGNING_REQUIREMENT, VirtualHidRemovalState, output, parse_receipt,
+        parse_virtual_hid_removal_state,
     };
     use std::io;
 
@@ -577,17 +627,44 @@ mod tests {
     }
 
     #[test]
-    fn pending_extension_removal_does_not_allow_file_deletion() {
+    fn scheduled_removal_allows_cleanup_before_restart() {
+        for state in [
+            "[terminating for uninstall but still running]",
+            "[terminated waiting to uninstall on reboot]",
+            "[waiting for uninstall on reboot]",
+        ] {
+            let listing = format!(
+                "*\tG43BCU2T37\torg.pqrs.Karabiner-DriverKit-VirtualHIDDevice (1.8.0/1.8.0) VirtualHID\t{state}\t"
+            );
+            assert!(matches!(
+                parse_virtual_hid_removal_state(&listing),
+                Ok(VirtualHidRemovalState::PendingRestart)
+            ));
+        }
+    }
+
+    #[test]
+    fn cleanup_waits_if_any_virtual_hid_registration_is_not_scheduled() {
+        let pending = "G43BCU2T37 org.pqrs.Karabiner-DriverKit-VirtualHIDDevice (1.8.0/1.8.0) VirtualHID [terminating for uninstall but still running]";
         for state in [
             "[activated enabled]",
-            "[terminated waiting to uninstall on reboot]",
+            "[activated waiting for user]",
+            "[unknown]",
         ] {
-            assert!(extensions_registered(&format!(
-                "G43BCU2T37 org.pqrs.Karabiner-DriverKit-VirtualHIDDevice (8.0.0/8.0.0) {state}"
-            )));
+            let listing = format!(
+                "* * G43BCU2T37 org.pqrs.Karabiner-DriverKit-VirtualHIDDevice (1.8.0/1.8.0) VirtualHID {state}\n{pending}"
+            );
+            assert!(matches!(
+                parse_virtual_hid_removal_state(&listing),
+                Ok(VirtualHidRemovalState::Registered)
+            ));
         }
-        assert!(!extensions_registered(
-            "G43BCU2T37 org.pqrs.unrelated [activated enabled]"
+        assert!(parse_virtual_hid_removal_state(
+            "OTHERTEAM1 org.pqrs.Karabiner-DriverKit-VirtualHIDDevice (1.8.0/1.8.0) VirtualHID [terminating for uninstall but still running]"
+        ).is_err());
+        assert!(matches!(
+            parse_virtual_hid_removal_state("G43BCU2T37 org.pqrs.unrelated [activated enabled]"),
+            Ok(VirtualHidRemovalState::Absent)
         ));
     }
 
