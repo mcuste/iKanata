@@ -5,6 +5,8 @@
 ### Fixed
 
 - Build release packages without downloading the GPLv3 license text.
+- Stop repeating session identity warnings when input capture is already stopped.
+- Resume enabled remapping automatically after reboot, login, and unlock.
 
 ## [0.1.2] - 2026-11-17
 

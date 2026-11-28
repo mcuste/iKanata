@@ -26,6 +26,29 @@ fn handle(operation: Operation, caller: Caller) -> String {
     }
 }
 
+fn start_observer() -> bool {
+    if let Err(error) = std::thread::Builder::new()
+        .name("session-observer".into())
+        .spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                let Some(runtime) = RUNTIME.get() else { return };
+                let Ok(mut runtime) = runtime.lock() else {
+                    return;
+                };
+                if let Err(error) = runtime.tick() {
+                    tracing::warn!(%error, "runtime observation failed");
+                }
+            }
+        })
+    {
+        tracing::error!(%error, "cannot start session observation");
+        return false;
+    }
+    tracing::info!("privileged service started");
+    true
+}
+
 /// Run the authenticated root service on the process's main thread.
 ///
 /// The caller must initialize diagnostics before starting the service.
@@ -50,24 +73,10 @@ pub fn run() -> Result<()> {
     RUNTIME
         .set(Mutex::new(runtime))
         .map_err(|_| anyhow::anyhow!("Service initialized twice"))?;
-    std::thread::Builder::new()
-        .name("session-observer".into())
-        .spawn(|| {
-            loop {
-                std::thread::sleep(Duration::from_millis(250));
-                let Some(runtime) = RUNTIME.get() else { return };
-                let Ok(mut runtime) = runtime.lock() else {
-                    return;
-                };
-                if let Err(error) = runtime.tick() {
-                    tracing::warn!(%error, "runtime observation failed");
-                }
-            }
-        })
-        .context("Cannot start session observation")?;
-    tracing::info!("privileged service started");
-    ikanata_native::serve(handle, |accepted| {
-        tracing::trace!(accepted, "native peer authentication result");
-    })
+    ikanata_native::serve(
+        handle,
+        |accepted| tracing::trace!(accepted, "native peer authentication result"),
+        start_observer,
+    )
     .context("Native service listener failed")
 }

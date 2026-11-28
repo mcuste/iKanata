@@ -111,6 +111,7 @@ pub fn request(op: Operation) -> io::Result<String> {
 /// Call once, from the root service's main thread. This function does not return
 /// after a successful start. Responses must not exceed 64 KiB. The handler must
 /// not panic or wait for work on the main dispatch queue.
+/// The ready callback runs after the service verifies its identity. Return false to abort startup.
 /// The running service must execute from the installed app's main executable
 /// and match its private `Runtime/Clients/ikanata-app` reference exactly.
 /// The private runtime directories must be root-owned with mode 0700. Client
@@ -118,8 +119,9 @@ pub fn request(op: Operation) -> io::Result<String> {
 pub fn serve(
     handler: fn(Operation, Caller) -> String,
     record_authentication: fn(bool),
+    ready: fn() -> bool,
 ) -> io::Result<()> {
-    ffi::serve(handler, record_authentication)
+    ffi::serve(handler, record_authentication, ready)
 }
 
 /// Register the bundled daemon through `SMAppService` from the installed app.
@@ -239,12 +241,14 @@ mod ffi {
     struct Handlers {
         operation: fn(Operation, Caller) -> String,
         authentication: fn(bool),
+        ready: fn() -> bool,
     }
 
     static HANDLERS: OnceLock<Handlers> = OnceLock::new();
     static OPEN_HANDLER: OnceLock<fn()> = OnceLock::new();
     type Callback = extern "C" fn(u32, u32, u32, *mut u8, usize) -> usize;
     type AuthenticationLog = extern "C" fn(u32);
+    type ServiceReady = extern "C" fn() -> c_int;
     type ApplicationOpen = extern "C" fn() -> c_int;
 
     unsafe extern "C" {
@@ -259,6 +263,7 @@ mod ffi {
         fn ikanata_serve(
             handler: Callback,
             authentication_log: AuthenticationLog,
+            ready: ServiceReady,
             error: *mut u8,
             error_capacity: usize,
         ) -> c_int;
@@ -394,6 +399,12 @@ mod ffi {
         }
     }
 
+    extern "C" fn service_ready() -> c_int {
+        HANDLERS
+            .get()
+            .map_or(0, |handlers| c_int::from((handlers.ready)()))
+    }
+
     extern "C" fn handle(op: u32, uid: u32, gid: u32, out: *mut u8, cap: usize) -> usize {
         let (Some(operation), Some(handlers)) = (Operation::from_code(op), HANDLERS.get()) else {
             return usize::MAX;
@@ -415,11 +426,13 @@ mod ffi {
     pub(super) fn serve(
         handler: fn(Operation, Caller) -> String,
         record_authentication: fn(bool),
+        ready: fn() -> bool,
     ) -> io::Result<()> {
         HANDLERS
             .set(Handlers {
                 operation: handler,
                 authentication: record_authentication,
+                ready,
             })
             .map_err(|_| {
                 io::Error::new(
@@ -429,7 +442,7 @@ mod ffi {
             })?;
         checked(|err, cap| {
             // SAFETY: The callback remains valid for the process lifetime and buffers are live.
-            unsafe { ikanata_serve(handle, authentication_log, err, cap) }
+            unsafe { ikanata_serve(handle, authentication_log, service_ready, err, cap) }
         })
     }
 

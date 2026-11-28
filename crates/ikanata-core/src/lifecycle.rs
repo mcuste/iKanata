@@ -66,7 +66,7 @@ impl Intent {
         self.enabled = true;
     }
 
-    /// Record an explicit stop or any unrequested engine exit.
+    /// Disable remapping until the next explicit start.
     pub fn stop(&mut self) {
         self.enabled = false;
     }

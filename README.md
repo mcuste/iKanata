@@ -16,6 +16,9 @@ Run the iKanata installer package with administrator approval. Onboarding opens 
 
 Run `ikanata setup` to reopen onboarding or `ikanata --help` for commands.
 New configurations map Caps Lock to Escape; existing configurations stay unchanged.
+Once enabled, remapping resumes when the enrolled user logs in or unlocks the
+Mac, including after a reboot. You do not need to open iKanata. `ikanata stop`
+keeps remapping off until you run `ikanata start`.
 
 Uninstall: `ikanata uninstall --remove-driver --remove-config`.
 Local upgrade/uninstall verification currently fails.

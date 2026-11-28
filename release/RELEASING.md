@@ -179,6 +179,12 @@ Both runs load `release/manual-test.kbd`, which maps Caps Lock to Escape. In the
 VM's TextEdit, press Command-F, then Caps Lock. Find must close without toggling
 capitalization. Type `PASS` only after physical testing. The scripts do not
 simulate keys or record typed text.
+
+Verify that remapping is inactive at the login window. After logout and after
+reboot, verify that remapping resumes when the enrolled user logs in. Do not open
+iKanata or run the CLI before checking the keymap. Repeat after `ikanata stop`;
+the keymap must then stay inactive after login.
+
 For keyboard capture errors, inspect
 `/Library/Application Support/iKanata/service.log` inside the VM.
 

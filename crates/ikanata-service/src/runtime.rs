@@ -3,11 +3,13 @@
 use std::io;
 use std::path::PathBuf;
 use std::process::Child;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{control, driver, process, storage};
 use ikanata_core::{Intent, State, response};
 use ikanata_native::{Caller, Operation};
+
+const EMERGENCY_EXIT_CODE: &str = "20";
 
 #[derive(Debug)]
 pub(super) struct Runtime {
@@ -17,6 +19,7 @@ pub(super) struct Runtime {
     daemon: Option<Child>,
     state: State,
     permission_status: Option<(bool, bool)>,
+    retry_start_at: Option<Instant>,
 }
 
 impl Runtime {
@@ -37,6 +40,7 @@ impl Runtime {
             engine: None,
             daemon: None,
             permission_status: None,
+            retry_start_at: None,
             state: if enrollment.is_some() {
                 State::Stopped
             } else {
@@ -253,7 +257,7 @@ impl Runtime {
 
     fn refresh_status(&mut self) -> io::Result<()> {
         if self.engine.is_some() {
-            self.tick()?;
+            self.observe_session(false)?;
             if self.engine.is_some() && self.state != State::ConfigurationInvalid {
                 self.state = if control::ready()? {
                     State::Running
@@ -376,11 +380,13 @@ impl Runtime {
         let home = self.home()?;
         self.engine = Some(
             process::engine(owner, &home)
-                .args(["--no-wait", "--port", "0", "-c"])
+                .args(["--no-wait", "--port", "0", "--emergency-exit-code"])
+                .arg(EMERGENCY_EXIT_CODE)
+                .arg("-c")
                 .arg(home.join(".config/kanata/config.kbd"))
                 .spawn()?,
         );
-        self.state = State::Running;
+        self.state = State::Paused;
         tracing::info!("engine process started; waiting for readiness");
         self.wait_ready()
     }
@@ -388,13 +394,17 @@ impl Runtime {
     fn wait_ready(&mut self) -> io::Result<()> {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while std::time::Instant::now() < deadline {
-            self.tick()?;
+            self.observe_session(true)?;
             if self.engine.is_none() {
+                if self.state == State::Paused {
+                    return Err(io::Error::other(self.state_detail()));
+                }
                 return Err(io::Error::other(
                     "engine exited before becoming ready; check macOS approvals",
                 ));
             }
             if control::ready().unwrap_or(false) {
+                self.state = State::Running;
                 tracing::info!("engine input and output are ready");
                 return Ok(());
             }
@@ -436,6 +446,27 @@ impl Runtime {
     }
 
     pub(super) fn tick(&mut self) -> io::Result<()> {
+        let eligible = self.observe_session(false)?;
+        if !eligible {
+            self.retry_start_at = None;
+            return Ok(());
+        }
+        if self.engine.is_none()
+            && self.intent.should_run(eligible)
+            && self.retry_start_at.is_none_or(|at| Instant::now() >= at)
+        {
+            self.retry_start_at = match self.start() {
+                Ok(()) => None,
+                Err(error) => {
+                    tracing::debug!(%error, "automatic start not ready");
+                    Some(Instant::now() + Duration::from_secs(5))
+                }
+            };
+        }
+        Ok(())
+    }
+
+    fn observe_session(&mut self, starting: bool) -> io::Result<bool> {
         if let Some(child) = &mut self.daemon {
             if child.try_wait()?.is_some() {
                 self.daemon = None;
@@ -446,28 +477,37 @@ impl Runtime {
             .as_mut()
             .map(Child::try_wait)
             .transpose()?
-            .flatten()
-            .is_some();
-        if exited {
-            self.engine = None;
-            self.intent.stop();
-            self.state = State::Stopped;
-            self.save()?;
-            tracing::info!("engine exited; explicit start required");
-        }
-        let eligible = match self.eligible() {
-            Ok(eligible) => eligible,
-            Err(error) => {
-                tracing::warn!(%error, "session identity unavailable; pausing input capture");
-                false
+            .flatten();
+        let eligible = if self.engine.is_some() || self.intent.enabled() {
+            match self.eligible() {
+                Ok(eligible) => eligible,
+                Err(error) => {
+                    if self.engine.is_some() {
+                        tracing::warn!(%error, "session identity unavailable; pausing input capture");
+                    }
+                    false
+                }
             }
+        } else {
+            false
         };
+        if let Some(status) = exited {
+            self.engine = None;
+            self.state = State::Stopped;
+            if requires_explicit_start(status.code(), eligible, starting) {
+                self.intent.stop();
+                self.save()?;
+                tracing::info!(%status, "engine exited; explicit start required");
+            }
+        }
         if self.engine.is_some() && !eligible {
             self.stop_engine()?;
-            self.state = State::Paused;
             tracing::info!("console session paused; input capture released");
         }
-        Ok(())
+        if !eligible && self.intent.enabled() {
+            self.state = State::Paused;
+        }
+        Ok(eligible)
     }
 
     fn uninstall(&mut self) -> io::Result<()> {
@@ -489,5 +529,34 @@ impl Runtime {
         self.state = State::SetupRequired;
         tracing::info!("owned runtime resources removed; keymaps preserved");
         Ok(())
+    }
+}
+
+fn requires_explicit_start(exit_code: Option<i32>, eligible: bool, starting: bool) -> bool {
+    exit_code.is_some_and(|code| Ok(code) == EMERGENCY_EXIT_CODE.parse()) || (eligible && !starting)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::requires_explicit_start;
+
+    #[test]
+    fn logout_exit_preserves_saved_start() {
+        assert!(!requires_explicit_start(None, false, false));
+    }
+
+    #[test]
+    fn failed_start_can_retry_in_the_same_session() {
+        assert!(!requires_explicit_start(Some(1), true, true));
+    }
+
+    #[test]
+    fn emergency_exit_stays_stopped_even_during_a_session_transition() {
+        assert!(requires_explicit_start(Some(20), false, true));
+    }
+
+    #[test]
+    fn unexpected_exit_in_an_active_session_requires_explicit_start() {
+        assert!(requires_explicit_start(Some(1), true, false));
     }
 }

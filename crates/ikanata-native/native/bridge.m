@@ -41,6 +41,7 @@ static const size_t MaximumReply = 65536;
 
 typedef size_t (*RequestHandler)(uint32_t, uint32_t, uint32_t, uint8_t *, size_t);
 typedef void (*AuthenticationLog)(uint32_t);
+typedef int (*ServiceReady)(void);
 static int protected_path(const char *path, int kind, BOOL allow_application_parent,
                           uint8_t *error, size_t error_capacity);
 static NSBundle *containing_app(uint8_t *error, size_t error_capacity);
@@ -312,7 +313,7 @@ static void send_failure(xpc_object_t message, const char *text) {
 }
 
 int ikanata_serve(RequestHandler handler, AuthenticationLog authentication_log,
-                   uint8_t *error, size_t error_capacity) {
+                   ServiceReady ready, uint8_t *error, size_t error_capacity) {
     @autoreleasepool {
         if (geteuid() != 0 || getuid() != 0) {
             return fail(error, error_capacity, EACCES, @"the privileged service must run as root");
@@ -431,6 +432,9 @@ int ikanata_serve(RequestHandler handler, AuthenticationLog authentication_log,
                 }
             }
         });
+        if (ready() == 0) {
+            return fail(error, error_capacity, EIO, @"cannot start session observation");
+        }
         xpc_connection_activate(listener);
         dispatch_main();
     }
