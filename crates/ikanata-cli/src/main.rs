@@ -9,9 +9,13 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let cli = args::Cli::parse();
     let verbose = cli.verbose;
-    match ikanata_diagnostics::init("warn", verbose)
-        .and_then(|()| commands::run(cli.command, verbose))
-    {
+    let diagnostics = ikanata_diagnostics::init("warn", verbose);
+    let _activity = cli.command.as_ref().and_then(|_| {
+        ikanata_native::hold_cli_activity()
+            .inspect_err(|error| tracing::warn!(%error, "cannot mark CLI activity"))
+            .ok()
+    });
+    match diagnostics.and_then(|()| commands::run(cli.command, verbose)) {
         Ok(code) => code,
         Err(error) => {
             tracing::debug!(?error, "command failed");

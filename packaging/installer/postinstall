@@ -114,5 +114,5 @@ fi
 if ! launchctl asuser "$console_uid" sudo -n -u "#$console_uid" -- "$app/Contents/MacOS/ikanata-app" refresh-service; then
     echo 'iKanata installed. Service registration needs attention in Login Items & Extensions.'
 fi
-launchctl asuser "$console_uid" sudo -n -u "#$console_uid" -- /usr/bin/open -n -a "$app" --args onboard &
-echo 'iKanata installed. Onboarding will check the remaining approvals in the active user session.'
+launchctl asuser "$console_uid" sudo -n -u "#$console_uid" -- /usr/bin/open -n -a "$app" --args installed &
+echo 'iKanata installed. Run ikanata setup --install-driver to check approvals.'

@@ -83,8 +83,10 @@ pub(super) fn run(keep_app: bool, remove_driver: bool, remove_config: bool) -> R
 }
 
 fn request(operation: Operation) -> Result<String> {
-    let reply = ikanata_native::request(operation)
-        .context("Cannot contact the approved iKanata service")?;
+    let reply = ikanata_diagnostics::with_spinner("Waiting for the iKanata service", || {
+        ikanata_native::request(operation)
+    })
+    .context("Cannot contact the approved iKanata service")?;
     ensure!(
         ikanata_core::succeeded(&reply),
         "{}",

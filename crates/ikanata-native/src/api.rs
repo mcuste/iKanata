@@ -8,12 +8,67 @@
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("ikanata-native supports Apple Silicon macOS 15 or later only");
 
-use std::{io, path::Path};
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::Path,
+};
 
 pub use ffi::{
-    bundle_resource, console_uid, effective_uid, home_for_uid, lock_file, notify, request_app_exit,
+    bundle_resource, console_uid, effective_uid, home_for_uid, lock_file, request_app_exit,
     run_app, session_active,
 };
+
+fn cli_activity_file() -> io::Result<File> {
+    let uid = effective_uid();
+    if uid == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "CLI activity requires a user session",
+        ));
+    }
+    let directory = home_for_uid(uid)?.join("Library/Caches/io.github.mcuste.ikanata");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    let metadata = directory.symlink_metadata()?;
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+        return Err(io::Error::other(
+            "the application cache directory has unsafe permissions",
+        ));
+    }
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(0x100)
+        .open(directory.join("cli.lock"))
+}
+
+/// Suppress background notifications until the caller drops the returned file.
+pub fn hold_cli_activity() -> io::Result<File> {
+    let file = cli_activity_file()?;
+    ffi::lock(&file, true)?;
+    Ok(file)
+}
+
+/// Send a desktop notification only when no CLI command is active.
+///
+/// Returns false if a CLI command is active.
+pub fn notify_in_background(title: &str, message: &str) -> io::Result<bool> {
+    let file = cli_activity_file()?;
+    match lock_file(&file) {
+        Ok(()) => {
+            ffi::notify(title, message)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 /// Fixed privileged service operations. No operation carries a path or command.
 #[repr(u32)]
@@ -316,7 +371,12 @@ mod ffi {
         fn ikanata_driver_package(action: u32, error: *mut u8, error_capacity: usize) -> c_int;
         fn ikanata_driver_cleanup(action: u32, error: *mut u8, error_capacity: usize) -> c_int;
         fn ikanata_verify_driver_manager(error: *mut u8, error_capacity: usize) -> c_int;
-        fn ikanata_lock_file(fd: c_int, error: *mut u8, error_capacity: usize) -> c_int;
+        fn ikanata_lock_file(
+            fd: c_int,
+            shared: c_int,
+            error: *mut u8,
+            error_capacity: usize,
+        ) -> c_int;
         fn ikanata_run_app(
             on_open: ApplicationOpen,
             show_on_launch: c_int,
@@ -496,8 +556,7 @@ mod ffi {
         Ok(PathBuf::from(OsString::from_vec(bytes)))
     }
 
-    /// Submit a bounded native notification in the current user session.
-    pub fn notify(title: &str, message: &str) -> io::Result<()> {
+    pub(super) fn notify(title: &str, message: &str) -> io::Result<()> {
         let title = cstring(title)?;
         let message = cstring(message)?;
         checked(|err, cap| {
@@ -585,9 +644,13 @@ mod ffi {
 
     /// Hold an exclusive, nonblocking lock on a private mode-0600 file.
     pub fn lock_file(file: &File) -> io::Result<()> {
+        lock(file, false)
+    }
+
+    pub(super) fn lock(file: &File, shared: bool) -> io::Result<()> {
         checked(|err, cap| {
             // SAFETY: The borrowed File keeps its descriptor open throughout the call.
-            unsafe { ikanata_lock_file(file.as_raw_fd(), err, cap) }
+            unsafe { ikanata_lock_file(file.as_raw_fd(), c_int::from(shared), err, cap) }
         })
     }
 

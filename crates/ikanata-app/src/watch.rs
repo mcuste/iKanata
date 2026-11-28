@@ -56,17 +56,9 @@ pub(super) fn run(show_on_launch: bool, replace_observer: bool) -> Result<()> {
                     }
                 }
             }
-            tracing::info!("previous background observer stopped for onboarding");
+            tracing::info!("previous background observer stopped for the installation");
         }
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .custom_flags(0x100)
-                .open(directory.join("observer.check"))?;
-            tracing::debug!("requested onboarding check from the running background app");
             return Ok(());
         }
         Err(error) => return Err(error).context("Cannot lock the background app instance"),
@@ -75,6 +67,12 @@ pub(super) fn run(show_on_launch: bool, replace_observer: bool) -> Result<()> {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).context("Cannot resume background observation"),
+    }
+    if replace_observer {
+        ikanata_native::notify_in_background(
+            "iKanata installed",
+            "Run ikanata setup --install-driver to check approvals and enable remapping.",
+        )?;
     }
     let config = ikanata_config::default_path(&home);
     let engine = ikanata_native::bundle_resource("kanata")?;
@@ -87,9 +85,9 @@ pub(super) fn run(show_on_launch: bool, replace_observer: bool) -> Result<()> {
         .spawn(move || {
             if let Err(error) = observe(&config, &engine, &directory, &requests) {
                 tracing::error!(?error, "configuration observation stopped");
-                if let Err(error) = ikanata_native::notify(
+                if let Err(error) = ikanata_native::notify_in_background(
                     "iKanata needs attention",
-                    "Configuration observation stopped. Open iKanata again or run ikanata status.",
+                    "Configuration observation stopped. Open iKanata to restart it, or run ikanata status for details.",
                 ) {
                     tracing::debug!(%error, "cannot display observer failure");
                 }
@@ -115,12 +113,12 @@ fn request_status() {
     }
 }
 
-fn show_status() {
-    let message = match ikanata_native::request(Operation::Status) {
-        Ok(reply) => super::setup::service_detail(&reply),
-        Err(_) => "iKanata is checking setup and waiting for any missing approvals.".into(),
+fn show_status(reply: &std::io::Result<String>) {
+    let message = match reply {
+        Ok(reply) => super::setup::service_detail(reply),
+        Err(_) => "The iKanata service did not respond. Run ikanata status for details.".into(),
     };
-    if let Err(error) = ikanata_native::notify("iKanata", &message) {
+    if let Err(error) = ikanata_native::notify_in_background("iKanata", &message) {
         tracing::debug!(%error, "cannot display runtime status");
     }
 }
@@ -128,8 +126,7 @@ fn show_status() {
 fn observe(config: &Path, engine: &Path, directory: &Path, requests: &Receiver<()>) -> Result<()> {
     let mut watcher: Option<ikanata_config::Watcher> = None;
     let mut last_error = None;
-    let mut onboarding = super::setup::Onboarding::new(true, false, false);
-    let mut onboarding_error = None;
+    let mut reported_exit = false;
     let mut next_check = Instant::now();
     tracing::info!("background configuration observation started");
     loop {
@@ -137,36 +134,32 @@ fn observe(config: &Path, engine: &Path, directory: &Path, requests: &Receiver<(
             tracing::info!("background observer stopped by an explicit stop marker");
             return Ok(());
         }
-        let recheck = directory.join("observer.check");
-        let requested = match fs::remove_file(recheck) {
-            Ok(()) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error).context("Cannot read onboarding check request"),
-        };
         let show = requests.try_recv().is_ok();
-        if show || requested {
-            next_check = Instant::now();
-        }
-        if next_check <= Instant::now() {
-            match onboarding.poll() {
-                Ok(_) => onboarding_error = None,
-                Err(error) => {
-                    let detail = format!("{error:#}");
-                    if onboarding_error.as_ref() != Some(&detail) {
-                        tracing::warn!(error = %detail, "automatic onboarding needs attention");
-                        if let Err(error) =
-                            ikanata_native::notify("iKanata setup", &error.to_string())
-                        {
-                            tracing::debug!(%error, "cannot display onboarding failure");
-                        }
-                        onboarding_error = Some(detail);
+        if show || next_check <= Instant::now() {
+            let reply = ikanata_native::request(Operation::Status);
+            if let Ok(reply) = &reply {
+                if ikanata_core::succeeded(reply) {
+                    let exited = reply.lines().any(|line| line == "engine_exited=true");
+                    if exited && !reported_exit {
+                        reported_exit = match ikanata_native::notify_in_background(
+                            "iKanata remapping stopped",
+                            "Run ikanata status and ikanata logs for details. Run ikanata start to resume.",
+                        ) {
+                            Ok(sent) => sent,
+                            Err(error) => {
+                                tracing::debug!(%error, "cannot display engine exit notification");
+                                true
+                            }
+                        };
+                    } else if !exited {
+                        reported_exit = false;
                     }
                 }
             }
             next_check = Instant::now() + Duration::from_secs(5);
-        }
-        if show {
-            show_status();
+            if show {
+                show_status(&reply);
+            }
         }
         if !config.try_exists()? {
             std::thread::sleep(Duration::from_millis(500));
@@ -199,7 +192,7 @@ fn observe(config: &Path, engine: &Path, directory: &Path, requests: &Receiver<(
             let error = error.to_string();
             if last_error.as_ref() != Some(&error) {
                 tracing::warn!(%error, "automatic reload unavailable; active keymap preserved");
-                if let Err(error) = ikanata_native::notify(
+                if let Err(error) = ikanata_native::notify_in_background(
                     "iKanata configuration",
                     "Cannot reload the configuration. The active keymap remains unchanged. Run ikanata reload for details.",
                 ) {

@@ -84,8 +84,10 @@ fn service_command(operation: Operation) -> Result<()> {
             .context("Cannot load your configuration. The active keymap remains unchanged")?;
     }
     tracing::debug!(?operation, "requesting native service operation");
-    let reply = ikanata_native::request(operation)
-        .context("Cannot contact the approved iKanata service. Run ikanata setup and check Login Items & Extensions")?;
+    let reply = ikanata_diagnostics::with_spinner("Waiting for the iKanata service", || {
+        ikanata_native::request(operation)
+    })
+    .context("Cannot contact the approved iKanata service. Run ikanata setup and check Login Items & Extensions")?;
     let mut lines = reply.lines().skip(1);
     let state = lines
         .next()
@@ -103,6 +105,9 @@ fn service_command(operation: Operation) -> Result<()> {
                 }
                 match line {
                     "accessibility=granted" | "input_monitoring=granted" => None,
+                    "engine_exited=true" => {
+                        Some("The remapping engine exited. Run ikanata logs for details.")
+                    }
                     _ => Some(line),
                 }
             })

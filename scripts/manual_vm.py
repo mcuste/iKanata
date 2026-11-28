@@ -123,7 +123,8 @@ class Acceptance:
                    '/usr/bin/sudo -n /usr/sbin/installer -pkg "$1" -target /', path, digest)
         self.record(label + " package installed: " + digest)
         while True:
-            self.human("In the VM, approve iKanata background access so its root service can install the bundled driver.\n"
+            self.human(f"In the VM terminal, run {CLI} setup --install-driver.\n"
+                       "Approve iKanata background access so its root service can install the bundled driver.\n"
                        "Approve the macOS extension, Accessibility and Input Monitoring prompts. No driver wizard is needed.\n"
                        "Do not install full Karabiner-Elements or change host settings. Return when VM approvals are complete.", "CHECK")
             try:

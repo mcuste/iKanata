@@ -47,7 +47,7 @@ fn run(arguments: &[String]) -> Result<()> {
             )
         }
         Some("watch") if arguments.len() == 1 => watch::run(false, false),
-        Some("onboard") if arguments.len() == 1 => watch::run(false, true),
+        Some("installed") if arguments.len() == 1 => watch::run(false, true),
         Some("permissions-fallback") if arguments.len() == 1 => setup::manual_permissions(),
         None => watch::run(true, false),
         _ => anyhow::bail!("Unsupported app operation"),
@@ -73,10 +73,16 @@ fn main() -> ExitCode {
             Some("Use ikanata status to inspect setup and runtime state."),
             verbose,
         );
-        if let Err(notification_error) =
-            ikanata_native::notify("iKanata needs attention", &format!("{error:#}"))
-        {
-            tracing::debug!(%notification_error, "cannot display failure notification");
+        if matches!(
+            arguments.first().map(String::as_str),
+            None | Some("watch" | "installed")
+        ) {
+            if let Err(notification_error) = ikanata_native::notify_in_background(
+                "iKanata needs attention",
+                "The background app could not start. Run ikanata status and ikanata logs for details.",
+            ) {
+                tracing::debug!(%notification_error, "cannot display failure notification");
+            }
         }
         return ExitCode::FAILURE;
     }

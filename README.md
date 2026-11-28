@@ -6,7 +6,8 @@ Minimal Kanata app for Apple Silicon Macs running macOS 15 or later.
 
 ## Installation and permissions
 
-Run the iKanata installer package with administrator approval. Onboarding opens automatically and guides these approvals in System Settings:
+Run the iKanata installer package with administrator approval. Run
+`ikanata setup --install-driver` to open the required approval pages in System Settings:
 
 | Installs                                                                 | Required permissions and how to grant them                                                                                                                |
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -19,6 +20,7 @@ New configurations map Caps Lock to Escape; existing configurations stay unchang
 Once enabled, remapping resumes when the enrolled user logs in or unlocks the
 Mac, including after a reboot. You do not need to open iKanata. `ikanata stop`
 keeps remapping off until you run `ikanata start`.
+To receive background alerts after login, run `ikanata setup --enable-startup`.
 
 Uninstall: `ikanata uninstall --remove-driver --remove-config`.
 Local upgrade/uninstall verification currently fails.

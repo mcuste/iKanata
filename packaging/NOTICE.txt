@@ -41,8 +41,8 @@ No Apple developer account or signing credentials are required for the local bui
 The iKanata installer is unsigned and not notarized. macOS may block its
 installation or app launch under Gatekeeper. System security controls and
 user approvals remain in effect.
-Installation opens onboarding as the active console user and preserves saved
-configuration and startup intent. Later installs guide only missing approvals.
+Installation preserves saved configuration and startup intent. Run
+ikanata setup --install-driver to check outstanding approvals.
 Permission requests run in the nonroot iKanata app without opening devices.
 The root service checks the installed engine and determines when setup can
 continue. macOS retains all consent decisions; iKanata does not edit the privacy database.

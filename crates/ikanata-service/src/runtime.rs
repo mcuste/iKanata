@@ -20,6 +20,7 @@ pub(super) struct Runtime {
     state: State,
     permission_status: Option<(bool, bool)>,
     retry_start_at: Option<Instant>,
+    engine_exited: bool,
 }
 
 impl Runtime {
@@ -41,6 +42,7 @@ impl Runtime {
             daemon: None,
             permission_status: None,
             retry_start_at: None,
+            engine_exited: false,
             state: if enrollment.is_some() {
                 State::Stopped
             } else {
@@ -107,6 +109,7 @@ impl Runtime {
             }
             Operation::Stop => {
                 self.intent.stop();
+                self.engine_exited = false;
                 self.stop_engine()?;
                 self.state = State::Stopped;
                 if self.owner.is_some() {
@@ -181,6 +184,9 @@ impl Runtime {
             } else {
                 "\ninput_monitoring=missing"
             });
+        }
+        if operation == Operation::Status && self.engine_exited {
+            detail.push_str("\nengine_exited=true");
         }
         Ok(detail)
     }
@@ -405,6 +411,7 @@ impl Runtime {
             }
             if control::ready().unwrap_or(false) {
                 self.state = State::Running;
+                self.engine_exited = false;
                 tracing::info!("engine input and output are ready");
                 return Ok(());
             }
@@ -496,6 +503,7 @@ impl Runtime {
             self.state = State::Stopped;
             if requires_explicit_start(status.code(), eligible, starting) {
                 self.intent.stop();
+                self.engine_exited = true;
                 self.save()?;
                 tracing::info!(%status, "engine exited; explicit start required");
             }

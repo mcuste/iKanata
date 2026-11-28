@@ -9,6 +9,10 @@
 - Resume enabled remapping automatically after reboot, login, and unlock.
 - List outstanding privacy approvals in `ikanata status` and show how to remove
   and re-add a stale entry in both status and setup.
+- Confirm Login Items approval in setup and explain what to do if the approved
+  service does not respond after installation, including when to restart macOS.
+- Show progress and errors in the CLI. Reserve desktop notifications for
+  installation and background issues, with commands for diagnosis.
 
 ## [0.1.2] - 2026-11-17
 

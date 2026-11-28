@@ -83,10 +83,9 @@ under `target/ikanata-release`. It does not install or publish anything.
 The cask uses the actual package SHA-256, never a placeholder.
 
 2. Install the package in the dedicated Tart VM.
-3. Complete onboarding in the VM's active console session.
-Onboarding rechecks existing approvals and guides only missing steps. It preserves
-configuration and saved startup intent. Without a console user, installation
-defers onboarding until the user opens `/Applications/iKanata.app`.
+3. Run `ikanata setup --install-driver` in the VM's active console session.
+Setup rechecks existing approvals and guides only missing steps. It preserves
+the configuration. Without an active console user, run setup after login.
 The package bundles the CLI at `/Applications/iKanata.app/Contents/MacOS/ikanata`.
 Homebrew adds it to `PATH`; direct package installs require the full path or a
 session-only `export PATH="/Applications/iKanata.app/Contents/MacOS:$PATH"`.
@@ -132,8 +131,8 @@ The nonroot iKanata app requests Accessibility and Input Monitoring approval
 through public macOS APIs. Approve iKanata in System Settings, not a hidden
 executable or a separate engine app. The root service checks the exact installed
 engine using device-free `--ikanata-check-permissions`, which returns 0, 10, 11,
-or 12. Only that root check permits setup to continue. Onboarding guides missing
-approvals without file selection, TCC edits, or changes to saved startup intent.
+or 12. Only that root check permits setup to continue. Follow the terminal
+instructions for each approval. macOS retains all privacy consent decisions.
 New ad-hoc builds can require fresh macOS privacy approval.
 
 4. Publish the package, source archive, `SHA256SUMS`, and `release-metadata.json` together.

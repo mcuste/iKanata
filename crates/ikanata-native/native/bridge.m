@@ -1326,7 +1326,7 @@ int ikanata_driver_package(uint32_t action, uint8_t *error, size_t error_capacit
     }
 }
 
-int ikanata_lock_file(int fd, uint8_t *error, size_t error_capacity) {
+int ikanata_lock_file(int fd, int shared, uint8_t *error, size_t error_capacity) {
     @autoreleasepool {
         struct stat metadata;
         if (fstat(fd, &metadata) != 0) {
@@ -1336,7 +1336,7 @@ int ikanata_lock_file(int fd, uint8_t *error, size_t error_capacity) {
             metadata.st_nlink != 1 || (metadata.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
             return fail(error, error_capacity, EACCES, @"the app lock must be a private, user-owned regular file");
         }
-        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        if (flock(fd, shared ? LOCK_SH : (LOCK_EX | LOCK_NB)) != 0) {
             return system_error(error, error_capacity, errno, @"acquire app instance lock");
         }
         return 0;

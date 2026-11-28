@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use ikanata_core::succeeded;
 use ikanata_native::Operation;
 
@@ -44,7 +44,6 @@ enum DriverRequest {
 pub(super) struct Onboarding {
     options: OnboardingOptions,
     start_pending: bool,
-    interactive: bool,
     prepared: bool,
     registration_requested: bool,
     driver_request: DriverRequest,
@@ -53,14 +52,13 @@ pub(super) struct Onboarding {
 }
 
 impl Onboarding {
-    pub(super) fn new(install_driver: bool, enable_startup: bool, explicit_start: bool) -> Self {
+    fn new(install_driver: bool, enable_startup: bool) -> Self {
         Self {
             options: OnboardingOptions {
                 install_driver,
                 enable_startup,
             },
-            start_pending: explicit_start,
-            interactive: explicit_start,
+            start_pending: true,
             prepared: false,
             registration_requested: false,
             driver_request: DriverRequest::NotRequested,
@@ -88,12 +86,15 @@ impl Onboarding {
             )?;
             return Ok(false);
         }
+        if self.last_guidance == Some("service-approval") {
+            cliclack::log::info("Login Items approval detected. Checking the iKanata service.")?;
+            self.last_guidance = Some("service-check");
+        }
         if self.options.enable_startup {
             ikanata_native::set_login_enabled(true).context("Cannot enable login startup")?;
             self.options.enable_startup = false;
         }
-        let mut reply = ikanata_native::request(Operation::Status)
-            .context("Cannot check the installed runtime")?;
+        let mut reply = ikanata_native::request(Operation::Status).map_err(runtime_status_error)?;
         ensure!(succeeded(&reply), "{}", service_detail(&reply));
         if state(&reply) == Some("setup_required") {
             reply = self.enroll()?;
@@ -108,7 +109,7 @@ impl Onboarding {
                 "requested explicit or first onboarding start"
             );
             if !succeeded(&start) && matches!(state(&start), Some("paused" | "stopped")) {
-                ikanata_native::notify("iKanata did not start", &service_detail(&start))?;
+                cliclack::log::warning(service_detail(&start))?;
             }
             reply = ikanata_native::request(Operation::Status)
                 .context("Cannot verify runtime prerequisites after requesting start")?;
@@ -131,9 +132,6 @@ impl Onboarding {
                     state = state(&resumed),
                     "runtime prerequisites verified by the root service"
                 );
-                if self.last_guidance.take().is_some() {
-                    ikanata_native::notify("iKanata", &service_detail(&resumed))?;
-                }
                 Ok(true)
             }
             _ => bail!("{}", service_detail(&reply)),
@@ -261,20 +259,29 @@ impl Onboarding {
         if let Some(settings) = settings {
             open(&[settings]).context("Cannot open the missing approval in System Settings")?;
         }
-        if self.interactive {
-            cliclack::log::info(message)?;
-        }
-        ikanata_native::notify("iKanata setup", message)?;
-        tracing::info!(step = key, "{message}");
+        cliclack::log::info(message)?;
         self.last_guidance = Some(key);
         Ok(())
     }
 }
 
+fn runtime_status_error(error: io::Error) -> anyhow::Error {
+    match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::ConnectionRefused => anyhow::anyhow!(
+            "Login Items approval is enabled, but the iKanata service did not respond: {error}. \
+             If you just installed or updated iKanata, restart the Mac without reinstalling, \
+             then run ikanata status."
+        ),
+        _ => anyhow::Error::new(error).context("Cannot check the installed iKanata runtime"),
+    }
+}
+
 pub(super) fn run(install_driver: bool, enable_startup: bool) -> Result<()> {
-    let mut onboarding = Onboarding::new(install_driver, enable_startup, true);
-    while !onboarding.poll()? {
-        std::thread::sleep(Duration::from_secs(2));
+    let mut onboarding = Onboarding::new(install_driver, enable_startup);
+    while !ikanata_diagnostics::with_spinner("Checking iKanata setup", || onboarding.poll())? {
+        ikanata_diagnostics::with_spinner("Waiting for setup to continue", || {
+            std::thread::sleep(Duration::from_secs(2));
+        });
     }
     open(&[
         "-g",
@@ -282,10 +289,12 @@ pub(super) fn run(install_driver: bool, enable_startup: bool) -> Result<()> {
         "-a",
         "/Applications/iKanata.app",
         "--args",
-        "onboard",
+        "watch",
     ])
     .context("Cannot start background configuration observation")?;
-    let reply = ikanata_native::request(Operation::Status)?;
+    let reply = ikanata_diagnostics::with_spinner("Checking remapping status", || {
+        ikanata_native::request(Operation::Status)
+    })?;
     ensure!(succeeded(&reply), "{}", service_detail(&reply));
     cliclack::log::success(service_detail(&reply))?;
     Ok(())
@@ -325,7 +334,9 @@ pub(super) fn service_detail(reply: &str) -> String {
         .trim_start_matches("state=");
     let detail = lines
         .filter(|line| {
-            !line.starts_with("accessibility=") && !line.starts_with("input_monitoring=")
+            !line.starts_with("accessibility=")
+                && !line.starts_with("input_monitoring=")
+                && *line != "engine_exited=true"
         })
         .collect::<Vec<_>>()
         .join("\n");
