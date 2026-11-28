@@ -92,26 +92,37 @@ fn service_command(operation: Operation) -> Result<()> {
         .unwrap_or("state=unknown")
         .trim_start_matches("state=")
         .replace('_', " ");
-    let detail = lines
-        .map(|line| {
-            if operation != Operation::Status {
-                return line;
-            }
-            match line {
-                "accessibility=granted" => "Accessibility: approved",
-                "accessibility=missing" => "Accessibility: approval needed",
-                "input_monitoring=granted" => "Input Monitoring: approved",
-                "input_monitoring=missing" => "Input Monitoring: approval needed",
-                _ => line,
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let approval_required = operation == Operation::Status && state == "permissions missing";
+    let detail = if approval_required {
+        required_approvals(lines)
+    } else {
+        lines
+            .filter_map(|line| {
+                if operation != Operation::Status {
+                    return Some(line);
+                }
+                match line {
+                    "accessibility=granted" | "input_monitoring=granted" => None,
+                    _ => Some(line),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     ensure!(ikanata_core::succeeded(&reply), "{state}: {detail}");
     if operation == Operation::Logs {
         println!("{detail}");
     } else {
-        let message = format!("iKanata: {state}\n{detail}");
+        let message = if approval_required {
+            format!(
+                "iKanata: approval required\n{detail}\n\
+                 Run `ikanata setup` to open System Settings. If iKanata is already on but \
+                 approval is still required, select it and click −. If iKanata is not listed, \
+                 click +, select /Applications/iKanata.app, and turn it on."
+            )
+        } else {
+            format!("iKanata: {state}\n{detail}")
+        };
         if operation != Operation::Status || state == "running" {
             cliclack::log::success(message)?;
         } else if matches!(state.as_str(), "stopped" | "paused") {
@@ -121,4 +132,39 @@ fn service_command(operation: Operation) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn required_approvals<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    lines
+        .filter_map(|line| match line {
+            "accessibility=missing" => Some("- Accessibility"),
+            "input_monitoring=missing" => Some("- Input Monitoring"),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::required_approvals;
+
+    #[test]
+    fn lists_only_approvals_that_still_need_action() {
+        assert_eq!(
+            required_approvals(
+                [
+                    "Approve iKanata in Accessibility and Input Monitoring.",
+                    "accessibility=granted",
+                    "input_monitoring=missing",
+                ]
+                .into_iter()
+            ),
+            "- Input Monitoring"
+        );
+        assert_eq!(
+            required_approvals(["accessibility=missing", "input_monitoring=missing"].into_iter()),
+            "- Accessibility\n- Input Monitoring"
+        );
+    }
 }

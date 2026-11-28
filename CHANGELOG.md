@@ -7,6 +7,8 @@
 - Build release packages without downloading the GPLv3 license text.
 - Stop repeating session identity warnings when input capture is already stopped.
 - Resume enabled remapping automatically after reboot, login, and unlock.
+- List outstanding privacy approvals in `ikanata status` and show how to remove
+  and re-add a stale entry in both status and setup.
 
 ## [0.1.2] - 2026-11-17
 

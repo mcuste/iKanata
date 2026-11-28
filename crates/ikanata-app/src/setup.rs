@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use ikanata_core::succeeded;
@@ -41,19 +41,14 @@ enum DriverRequest {
     Failed(String),
 }
 
-enum PermissionRequest {
-    NotRequested,
-    Pending(Instant),
-    FallbackOffered,
-}
-
 pub(super) struct Onboarding {
     options: OnboardingOptions,
     start_pending: bool,
+    interactive: bool,
     prepared: bool,
     registration_requested: bool,
     driver_request: DriverRequest,
-    permission_request: PermissionRequest,
+    permission_requested: bool,
     last_guidance: Option<&'static str>,
 }
 
@@ -65,10 +60,11 @@ impl Onboarding {
                 enable_startup,
             },
             start_pending: explicit_start,
+            interactive: explicit_start,
             prepared: false,
             registration_requested: false,
             driver_request: DriverRequest::NotRequested,
-            permission_request: PermissionRequest::NotRequested,
+            permission_requested: false,
             last_guidance: None,
         }
     }
@@ -202,38 +198,31 @@ impl Onboarding {
     }
 
     fn guide_permissions(&mut self, reply: &str) -> Result<()> {
-        if matches!(self.permission_request, PermissionRequest::NotRequested) {
+        if !self.permission_requested {
             ikanata_native::request_input_permissions()
                 .context("Cannot request iKanata privacy approval from macOS")?;
-            self.permission_request = PermissionRequest::Pending(Instant::now());
+            self.permission_requested = true;
             tracing::info!("requested privacy consent through the iKanata app");
         }
-        if reply.lines().any(|line| line == "accessibility=missing") {
-            self.guide(
-                "accessibility",
-                "Enable iKanata in Accessibility. Setup will continue after the root service verifies approval.",
-                Some(ACCESSIBILITY_SETTINGS),
-            )?;
+        let (key, name, settings) = if reply.lines().any(|line| line == "accessibility=missing") {
+            ("accessibility", "Accessibility", ACCESSIBILITY_SETTINGS)
         } else if reply.lines().any(|line| line == "input_monitoring=missing") {
-            self.guide(
-                "input-monitoring",
-                "Enable iKanata in Input Monitoring. Setup will continue after the root service verifies approval.",
-                Some(INPUT_SETTINGS),
-            )?;
+            ("input-monitoring", "Input Monitoring", INPUT_SETTINGS)
         } else {
             bail!("The runtime did not identify the missing privacy approval");
+        };
+        if self.last_guidance == Some(key) {
+            return Ok(());
         }
-        if matches!(
-            self.permission_request,
-            PermissionRequest::Pending(since) if since.elapsed() >= Duration::from_secs(90)
-        ) {
-            ikanata_native::notify(
-                "iKanata permission approval",
-                "Open iKanata's entries in Accessibility and Input Monitoring and enable the missing approval. Keep iKanata open while the root service checks it.",
-            )?;
-            self.permission_request = PermissionRequest::FallbackOffered;
-        }
-        Ok(())
+        self.guide(
+            key,
+            &format!(
+                "Approve iKanata for {name} on the page that opens. If it is already on but \
+                 setup is still waiting, select iKanata and click −. If iKanata is not listed, \
+                 click +, select /Applications/iKanata.app, and turn it on. Setup will keep checking."
+            ),
+            Some(settings),
+        )
     }
 
     fn guide_driver(&mut self, state: &str) -> Result<()> {
@@ -271,6 +260,9 @@ impl Onboarding {
         }
         if let Some(settings) = settings {
             open(&[settings]).context("Cannot open the missing approval in System Settings")?;
+        }
+        if self.interactive {
+            cliclack::log::info(message)?;
         }
         ikanata_native::notify("iKanata setup", message)?;
         tracing::info!(step = key, "{message}");
